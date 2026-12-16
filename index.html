@@ -129,8 +129,8 @@ section{padding:40px 0}h2{margin:14px 0 24px}.grid div{font-size:14px;line-heigh
 <header>
 <div class="copy"><small><b>第 壹 話</b>　 通學路觀察日誌</small>
 <h1>斑馬線<br><em>物語<span>。</span></em></h1>
-<p>校門口的斑馬線，還看得清楚嗎？<br>選一張街景照，從五項指標讀懂路口風險。</p>
-<a class="btn" href="#test">開始辨識 <strong>↘</strong></a></div>
+<p>校門口的斑馬線，還看得清楚嗎？<br>選一張街景照或一段影片，從五項指標讀懂路口風險。</p>
+<a class="btn" href="#test">照片與影片 <strong>↘</strong></a></div>
 <div class="art">
 <svg viewBox="0 0 660 640" role="img" aria-label="夕陽下，銀綠髮的小隊員站在通學路旁">
 <defs>
@@ -160,6 +160,12 @@ section{padding:40px 0}h2{margin:14px 0 24px}.grid div{font-size:14px;line-heigh
 <h3>把路口完整拍進來</h3>請用行車記錄器視角，鏡頭朝前水平拍攝。<p><i></i> 斑馬線　％ 辨識信心　｜　照片只在本機處理</p>
 <label class="drop"><span>＋　選擇街景照片</span><small>或將照片拖曳至此</small><input id="imageInput" type="file" accept="image/*" aria-label="選擇街景照片" disabled></label>
 <label id="local" hidden>選擇同資料夾的 best.onnx，即可在本機啟用辨識。<input id="model" type="file" accept=".onnx"></label><p id="status" role="status">模型載入中…</p><canvas id="outputCanvas" hidden></canvas></div>
+<div class="panel" id="clip">
+<h3>影片觀察室</h3><p>選擇本機 MP4 或 WebM，按播放觀察綠框。播放時會抽格辨識，框線可能延遲。暫停後可拖曳時間軸，挑一格產生報告。</p>
+<input type="file" id="movie" accept="video/*" aria-label="選擇街景影片" disabled>
+<div style="position:relative;margin:16px 0"><video id="film" playsinline muted controls hidden style="width:100%;display:block"></video><canvas id="marks" style="position:absolute;inset:0;height:100%;pointer-events:none"></canvas></div>
+<p id="note">影片只在本機處理。</p><button class="btn" id="capture" disabled>暫停並評估這一格</button>
+</div>
 <article id="report" hidden><h2>靜態道路硬體危險度評估報告</h2>
 <h3>辨識目標</h3><p id="reportTargets"></p><h3>風險等級</h3><p id="reportLevel"></p>
 <h3>指標明細</h3><table class="detail" id="reportDetail"></table>
@@ -209,7 +215,7 @@ if(!window.ort)throw Error('無法載入 ONNX Runtime Web，請檢查網路。')
 ort.env.wasm.numThreads=1
 session=await ort.InferenceSession.create(file?new Uint8Array(await file.arrayBuffer()):'./best.onnx',{executionProviders:['wasm']})
 msg.textContent='模型已就緒，請選擇一張街景照。'
-input.disabled=false;$('local').hidden=true
+movie.disabled=input.disabled=false;$('local').hidden=true
 }catch(e){$('local').hidden=false;$('model').disabled=false;$('model').value='';msg.textContent='載入失敗，請確認 best.onnx 與網頁同層，或手動選擇模型。'+e.message}
 }
 function surface(w,h){
@@ -275,14 +281,55 @@ report.hidden=false
 }
 function draw(img,boxes,W,H){
 out.width=W;out.height=H
-const c=out.getContext('2d'),f=Math.min(W/10,Math.max(10,Math.max(W,H)/40))
-c.drawImage(img,0,0,W,H);c.font='bold '+f+'px sans-serif';c.lineWidth=Math.max(1,f/8);c.strokeStyle='#00FF00'
+const c=out.getContext('2d')
+c.drawImage(img,0,0,W,H);paint(c,boxes,W,H);out.hidden=false
+}
+function paint(c,boxes,W,H){
+const f=Math.min(W/10,Math.max(10,Math.max(W,H)/40))
+c.font='bold '+f+'px sans-serif';c.lineWidth=Math.max(1,f/8);c.strokeStyle='#00FF00'
 for(const {l,r,t,b,score} of boxes.slice().reverse()){
 c.strokeRect(l,t,r-l,b-t)
 const label='crosswalk '+pct(score),w=Math.min(W,c.measureText(label).width+f/2),x=Math.min(l,W-w),y=t>=1.4*f?t-1.4*f:Math.min(t,H-1.4*f)
 c.fillStyle='#00FF00';c.fillRect(x,y,w,1.4*f);c.fillStyle='#102f2c';c.fillText(label,x+f/4,y+f,w-f/2)
 }
-out.hidden=false
+}
+const film=$('film'),movie=$('movie'),marks=$('marks'),capture=$('capture'),note=$('note')
+let src,version=0,active=false,pending=false,lock=false
+movie.onchange=()=>{
+ const f=movie.files[0];if(!f)return
+ version++;film.pause();if(src)URL.revokeObjectURL(src)
+ capture.disabled=true;marks.width=1;film.hidden=false;film.src=src=URL.createObjectURL(f)
+ movie.value='';note.textContent='正在讀取影片…';report.hidden=out.hidden=true
+}
+film.onerror=()=>{capture.disabled=true;note.textContent='影片無法播放，請換用瀏覽器支援的格式。'}
+film.onseeking=()=>{version++;marks.width=1;capture.disabled=true}
+film.onloadeddata=film.onseeked=film.onplay=film.onpause=scan
+async function scan(){
+ if(active){pending=true;return}
+ if(lock||film.readyState<2||film.seeking)return
+ const id=version,W=film.videoWidth,H=film.videoHeight
+ active=true;pending=false;capture.disabled=input.disabled
+ try{
+ const p=prepare(film,W,H),res=await session.run({images:p.tensor})
+ if(id!==version)return
+ const boxes=decode(Object.values(res)[0],p,W,H)
+ marks.width=W;marks.height=H
+ paint(marks.getContext('2d'),boxes,W,H)
+ note.textContent='抽格辨識到斑馬線 '+boxes.length+' 條。'
+ }catch(e){film.pause();pending=false;note.textContent='影片辨識失敗，'+e.message}
+ finally{active=false;if(pending||!film.paused&&!film.ended)requestAnimationFrame(scan)}
+}
+capture.onclick=async()=>{
+ film.pause();lock=true;version++;capture.disabled=movie.disabled=input.disabled=report.hidden=out.hidden=true
+ const time=film.currentTime.toFixed(2);msg.textContent='正在評估影片畫面…'
+ try{
+ const W=film.videoWidth,H=film.videoHeight,c=surface(W,H);c.drawImage(film,0,0)
+ const p=prepare(c.canvas,W,H),res=await session.run({images:p.tensor}),boxes=decode(Object.values(res)[0],p,W,H)
+ draw(c.canvas,boxes,W,H);show(c.canvas,boxes,W,H)
+ msg.textContent='影片第 '+time+' 秒，偵測到 '+boxes.length+' 條斑馬線。'
+ $('reportTargets').prepend('影片第 '+time+' 秒｜');report.scrollIntoView()
+ }catch(e){msg.textContent='評估失敗，'+e.message}
+ finally{lock=false;movie.disabled=input.disabled=false;capture.disabled=film.seeking;scan()}
 }
 const drop=document.querySelector('.drop')
 drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')}
@@ -290,7 +337,7 @@ drop.ondragleave=()=>drop.classList.remove('over')
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');if(!input.disabled&&e.dataTransfer.files.length){input.files=e.dataTransfer.files;input.onchange()}}
 input.onchange=async()=>{
 const file=input.files[0];if(!file)return
-report.hidden=out.hidden=input.disabled=true
+film.pause();movie.disabled=capture.disabled=report.hidden=out.hidden=input.disabled=true
 msg.textContent='正在辨識斑馬線…'
 let url
 try{
@@ -300,6 +347,6 @@ const results=await session.run({images:p.tensor}),boxes=decode(results[Object.k
 draw(img,boxes,W,H);show(img,boxes,W,H)
 msg.textContent='偵測到 '+boxes.length+' 條斑馬線。'
 }catch(e){msg.textContent='辨識失敗，請檢查照片與模型。'+e.message}
-finally{if(url)URL.revokeObjectURL(url);input.value='';input.disabled=false}
+finally{if(url)URL.revokeObjectURL(url);input.value='';movie.disabled=input.disabled=false;capture.disabled=film.readyState<2}
 }
 </script></html>
